@@ -76,6 +76,13 @@ type Dashboard = {
   pendingReviewCount: number;
 };
 
+type VocabularyStats = {
+  totalVocabulary: number;
+  pendingReviewCount: number;
+  newWordsLast7Days: number;
+  topRootFamilies: { rootFamily: string; count: number }[];
+};
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {
     headers: { "Content-Type": "application/json" },
@@ -389,8 +396,13 @@ function VocabularyPage() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("createdAt");
   const [mastery, setMastery] = useState("");
-  const { data, loading, error, setData } = useAsync<Vocabulary[]>(() => request(`/vocabulary?q=${encodeURIComponent(query)}&sort=${sort}&masteryLevel=${mastery}`), [query, sort, mastery]);
-  const stats = useAsync<any>(() => request("/vocabulary/stats"), [data?.length]);
+  const [rootFamily, setRootFamily] = useState("");
+  const { data, loading, error, setData } = useAsync<Vocabulary[]>(
+    () => request(`/vocabulary?q=${encodeURIComponent(query)}&sort=${sort}&masteryLevel=${mastery}&rootFamily=${encodeURIComponent(rootFamily)}`),
+    [query, sort, mastery, rootFamily]
+  );
+  const stats = useAsync<VocabularyStats>(() => request("/vocabulary/stats"), [data?.length]);
+  const rootFamilyOptions = stats.data?.topRootFamilies || [];
 
   async function markMastered(item: Vocabulary) {
     const saved = await request<Vocabulary>(`/vocabulary/${item.id}`, { method: "PATCH", body: JSON.stringify({ masteryLevel: "mastered" }) });
@@ -427,6 +439,14 @@ function VocabularyPage() {
           <option value="learning">学习中</option>
           <option value="reviewing">复习中</option>
           <option value="mastered">已掌握</option>
+        </select>
+        <select value={rootFamily} onChange={(event) => setRootFamily(event.target.value)}>
+          <option value="">全部词族</option>
+          {rootFamilyOptions.map((item) => (
+            <option value={item.rootFamily} key={item.rootFamily}>
+              {item.rootFamily} ({item.count})
+            </option>
+          ))}
         </select>
       </div>
       {loading && <PageState text="正在读取生词本..." />}
