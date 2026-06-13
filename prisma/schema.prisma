@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String            @id @default(cuid())
+  name             String?
+  email            String?           @unique
+  level            String            @default("B1")
+  preferredTopics  String?
+  dailyReviewCount Int               @default(25)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  readingTasks     ReadingTask[]
+  highlights       Highlight[]
+  vocabulary       Vocabulary[]
+  reviewSessions   ReviewSession[]
+  speakingTopics   SpeakingTopic[]
+  expressions      Expression[]
+}
+
+model Article {
+  id                   String        @id @default(cuid())
+  title                String
+  source               String?
+  url                  String?
+  content              String
+  summary              String?
+  difficulty           String?
+  topic                String?
+  estimatedReadingTime Int?
+  dateAssigned         DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  readingTasks         ReadingTask[]
+  highlights           Highlight[]
+}
+
+model ReadingTask {
+  id          String    @id @default(cuid())
+  userId      String
+  articleId   String
+  date        DateTime
+  status      String    @default("pending")
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  article     Article   @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+}
+
+model Highlight {
+  id                String   @id @default(cuid())
+  userId            String
+  articleId         String
+  text              String
+  lemma             String?
+  sentence          String?
+  translation       String?
+  englishDefinition String?
+  partOfSpeech      String?
+  rootFamily        String?
+  isPhrase          Boolean  @default(false)
+  addedToVocabulary Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  article           Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+}
+
+model Vocabulary {
+  id                String       @id @default(cuid())
+  userId            String
+  word              String
+  lemma             String?
+  rootFamily        String?
+  translation       String?
+  englishDefinition String?
+  partOfSpeech      String?
+  exampleSentence   String?
+  isPhrase          Boolean      @default(false)
+  frequency         Int          @default(1)
+  highlightCount    Int          @default(1)
+  wrongCount        Int          @default(0)
+  reviewCount       Int          @default(0)
+  masteryLevel      String       @default("new")
+  firstSeenAt       DateTime     @default(now())
+  lastSeenAt        DateTime     @default(now())
+  lastReviewedAt    DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reviewItems       ReviewItem[]
+
+  @@unique([userId, word])
+}
+
+model ReviewSession {
+  id           String       @id @default(cuid())
+  userId       String
+  date         DateTime
+  totalWords   Int
+  knownCount   Int          @default(0)
+  unsureCount  Int          @default(0)
+  unknownCount Int          @default(0)
+  createdAt    DateTime     @default(now())
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items        ReviewItem[]
+}
+
+model ReviewItem {
+  id              String        @id @default(cuid())
+  reviewSessionId String
+  vocabularyId    String
+  result          String
+  createdAt       DateTime      @default(now())
+  reviewSession   ReviewSession @relation(fields: [reviewSessionId], references: [id], onDelete: Cascade)
+  vocabulary      Vocabulary    @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
+}
+
+model SpeakingTopic {
+  id                 String   @id @default(cuid())
+  userId             String
+  date               DateTime
+  topic              String
+  chineseExplanation String?
+  keywords           String?
+  usefulExpressions  String?
+  referenceIdeas     String?
+  prompt             String
+  createdAt          DateTime @default(now())
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Expression {
+  id              String    @id @default(cuid())
+  userId          String
+  phrase          String
+  meaning         String
+  exampleSentence String?
+  scenario        String?
+  source          String?
+  useCount        Int       @default(0)
+  reviewCount     Int       @default(0)
+  masteryLevel    String    @default("new")
+  lastReviewedAt  DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
