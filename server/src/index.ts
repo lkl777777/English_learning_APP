@@ -1,15 +1,23 @@
 import cors from "cors";
 import "dotenv/config";
 import express from "express";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { generateArticleImage, inferArticleDifficulty } from "./articleImages.js";
+import { fetchArticleFromUrl } from "./crawler.js";
+import { fetchCuratedCandidates } from "./curatedSources.js";
 import { prisma, getDefaultUser, startOfDay } from "./db.js";
 import { estimateReadingTime, fail, inferSentence, mockVocabularyAnalysis, ok, parseJsonArray } from "./utils.js";
 import { pickReviewWords } from "./review.js";
+import { pickRecommendationForDate, toArticleCreateData } from "./recommendations.js";
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
+const clientDistPath = path.resolve(process.cwd(), "client/dist");
+const clientIndexPath = path.join(clientDistPath, "index.html");
 
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || "http://127.0.0.1:5173" }));
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "8mb" }));
 
 app.get("/api/health", (_req, res) => ok(res, { status: "ok" }));
 
@@ -59,16 +67,72 @@ app.get("/api/articles", async (_req, res) => {
   ok(res, articles);
 });
 
+app.get("/api/articles/curated-candidates", async (req, res) => {
+  try {
+    const topic = typeof req.query.topic === "string" ? req.query.topic : "";
+    const candidates = await fetchCuratedCandidates(topic);
+    ok(res, candidates);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not load curated article candidates";
+    fail(res, 400, "CURATED_FEEDS_FAILED", message);
+  }
+});
+
 app.get("/api/articles/:id", async (req, res) => {
   const article = await prisma.article.findUnique({ where: { id: req.params.id } });
   if (!article) return fail(res, 404, "NOT_FOUND", "Article not found");
   ok(res, article);
 });
 
+app.post("/api/articles/fetch-url", async (req, res) => {
+  const { url, generateImage, topic } = req.body;
+  if (!url || typeof url !== "string") return fail(res, 400, "BAD_REQUEST", "URL is required");
+
+  try {
+    const article = await fetchArticleFromUrl(url);
+    const enriched = {
+      ...article,
+      topic: typeof topic === "string" && topic ? topic : undefined,
+      difficulty: inferArticleDifficulty(article.content),
+      estimatedReadingTime: estimateReadingTime(article.content)
+    };
+    if (!generateImage) return ok(res, enriched);
+
+    const image = await generateArticleImage(enriched);
+    ok(res, { ...enriched, ...image });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not import the article from this URL";
+    fail(res, 400, "ARTICLE_FETCH_FAILED", message);
+  }
+});
+
+app.post("/api/articles/recommend-today", async (_req, res) => {
+  const user = await getDefaultUser();
+  const today = startOfDay();
+  const recommendation = pickRecommendationForDate(today);
+
+  const article =
+    (await prisma.article.findFirst({
+      where: { title: recommendation.title, source: recommendation.source }
+    })) ||
+    (await prisma.article.create({
+      data: toArticleCreateData(recommendation, today)
+    }));
+
+  await prisma.readingTask.upsert({
+    where: { userId_date: { userId: user.id, date: today } },
+    update: { articleId: article.id, status: "pending", completedAt: null },
+    create: { userId: user.id, articleId: article.id, date: today }
+  });
+
+  ok(res, { ...article, dateAssigned: today, readingStatus: "pending" });
+});
+
 app.post("/api/articles", async (req, res) => {
   const user = await getDefaultUser();
-  const { title, source, url, content, topic, difficulty, setAsToday } = req.body;
+  const { title, source, url, content, topic, difficulty, summary, imageUrl, imagePrompt, generateImage, setAsToday } = req.body;
   if (!title || !content) return fail(res, 400, "BAD_REQUEST", "Title and content are required");
+  const generatedImage = generateImage && !imageUrl ? await generateArticleImage({ title, summary, topic, content }) : null;
 
   const article = await prisma.article.create({
     data: {
@@ -76,11 +140,14 @@ app.post("/api/articles", async (req, res) => {
       source,
       url,
       content,
+      summary,
+      imageUrl: imageUrl || generatedImage?.imageUrl,
+      imagePrompt: imagePrompt || generatedImage?.imagePrompt,
       topic,
       difficulty,
       estimatedReadingTime: estimateReadingTime(content),
       dateAssigned: setAsToday ? startOfDay() : null
-    }
+    } as any
   });
 
   if (setAsToday) {
@@ -92,6 +159,20 @@ app.post("/api/articles", async (req, res) => {
   }
 
   ok(res, article);
+});
+
+app.post("/api/articles/:id/generate-image", async (req, res) => {
+  const article = await prisma.article.findUnique({ where: { id: req.params.id } });
+  if (!article) return fail(res, 404, "NOT_FOUND", "Article not found");
+
+  try {
+    const image = await generateArticleImage(article);
+    const updated = await prisma.article.update({ where: { id: article.id }, data: image as any });
+    ok(res, updated);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not generate an article image";
+    fail(res, 400, "IMAGE_GENERATION_FAILED", message);
+  }
 });
 
 app.post("/api/articles/:id/complete", async (req, res) => {
@@ -346,6 +427,19 @@ app.get("/api/speaking/today", async (_req, res) => {
     referenceIdeas: parseJsonArray(topic.referenceIdeas)
   });
 });
+
+if (existsSync(clientIndexPath)) {
+  app.use(express.static(clientDistPath));
+  app.get(/^\/(?!api).*/, (_req, res) => {
+    res.sendFile(clientIndexPath);
+  });
+} else {
+  app.get("/", (_req, res) => {
+    res
+      .status(200)
+      .send("Frontend build not found. Run `npm.cmd run build`, then start the server again to open the app here.");
+  });
+}
 
 app.listen(port, () => {
   console.log(`API server listening on http://127.0.0.1:${port}`);

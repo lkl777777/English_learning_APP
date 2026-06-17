@@ -21,6 +21,8 @@ const statements = [
     url TEXT,
     content TEXT NOT NULL,
     summary TEXT,
+    imageUrl TEXT,
+    imagePrompt TEXT,
     difficulty TEXT,
     topic TEXT,
     estimatedReadingTime INTEGER,
@@ -136,6 +138,15 @@ const statements = [
 async function main() {
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
+  }
+  await addColumnIfMissing("Article", "imageUrl", "TEXT");
+  await addColumnIfMissing("Article", "imagePrompt", "TEXT");
+}
+
+async function addColumnIfMissing(table: string, column: string, definition: string) {
+  const columns = (await prisma.$queryRawUnsafe(`PRAGMA table_info(${table})`)) as Array<{ name: string }>;
+  if (!columns.some((item) => item.name === column)) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 

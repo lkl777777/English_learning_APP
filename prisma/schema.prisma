@@ -31,6 +31,8 @@ model Article {
   url                  String?
   content              String
   summary              String?
+  imageUrl             String?
+  imagePrompt          String?
   difficulty           String?
   topic                String?
   estimatedReadingTime Int?

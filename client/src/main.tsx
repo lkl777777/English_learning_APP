@@ -4,12 +4,15 @@ import {
   BookOpen,
   Check,
   Clipboard,
+  ExternalLink,
   Highlighter,
   Home,
+  Image,
   Library,
   ListPlus,
   Mic,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -26,10 +29,20 @@ type Article = {
   url?: string;
   content: string;
   summary?: string;
+  imageUrl?: string;
+  imagePrompt?: string;
   difficulty?: string;
   topic?: string;
   estimatedReadingTime?: number;
   readingStatus?: string;
+};
+
+type CuratedCandidate = {
+  title: string;
+  url: string;
+  source: string;
+  topic: string;
+  publishedAt?: string;
 };
 
 type HighlightItem = {
@@ -82,6 +95,30 @@ type VocabularyStats = {
   newWordsLast7Days: number;
   topRootFamilies: { rootFamily: string; count: number }[];
 };
+
+function getArticleUrl(url?: string) {
+  if (!url?.trim()) return "";
+  return /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+}
+
+function ArticleSource({ article, compact = false }: { article: Article; compact?: boolean }) {
+  const source = article.source?.trim() || "未填写出处";
+  const href = getArticleUrl(article.url);
+
+  return (
+    <div className={compact ? "article-source compact" : "article-source"}>
+      <span>出处：{source}</span>
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer">
+          <ExternalLink size={15} />
+          <span>打开原文网页</span>
+        </a>
+      ) : (
+        <span className="muted">未填写网页链接</span>
+      )}
+    </div>
+  );
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {
@@ -169,7 +206,25 @@ function NavItem({ path, icon, label }: { path: string; icon: React.ReactNode; l
 }
 
 function DashboardPage() {
-  const { data, loading, error } = useAsync<Dashboard>(() => request("/dashboard"), []);
+  const { data, loading, error, setData } = useAsync<Dashboard>(() => request("/dashboard"), []);
+  const [recommending, setRecommending] = useState(false);
+
+  async function recommendTodayArticle() {
+    if (!data) return;
+    setRecommending(true);
+    try {
+      const article = await request<Article>("/articles/recommend-today", { method: "POST" });
+      setData({
+        ...data,
+        todayArticle: article,
+        readingStatus: "pending",
+        totalArticles: data.todayArticle ? data.totalArticles : data.totalArticles + 1
+      });
+    } finally {
+      setRecommending(false);
+    }
+  }
+
   if (loading) return <PageState text="正在整理今日学习任务..." />;
   if (error || !data) return <PageState text={error || "无法加载首页"} />;
 
@@ -185,15 +240,23 @@ function DashboardPage() {
           {data.todayArticle ? (
             <>
               <h2>{data.todayArticle.title}</h2>
-              <p className="muted">{data.todayArticle.source || "未填写来源"} · {data.todayArticle.topic || "未分类"} · {data.todayArticle.difficulty || "未评级"} · {data.todayArticle.estimatedReadingTime || 1} 分钟</p>
+              <ArticleSource article={data.todayArticle} compact />
+              <p className="muted">{data.todayArticle.topic || "未分类"} · {data.todayArticle.difficulty || "未评级"} · {data.todayArticle.estimatedReadingTime || 1} 分钟</p>
               <p>{data.todayArticle.summary || "开始阅读后，你可以选中生词、短语或句子并保存高亮。"}</p>
               <div className="button-row">
                 <Button icon={<BookOpen size={16} />} onClick={() => navigate("/read/today")}>开始阅读</Button>
                 <Button variant="secondary" icon={<Highlighter size={16} />} onClick={() => navigate("/highlights/today")}>整理高亮</Button>
+                <Button variant="secondary" icon={<Sparkles size={16} />} onClick={recommendTodayArticle} disabled={recommending}>{recommending ? "正在选择..." : "换成今日推荐"}</Button>
               </div>
             </>
           ) : (
-            <EmptyState title="还没有今日文章" action="导入一篇文章" onAction={() => navigate("/articles/new")} />
+            <div className="empty-state inline">
+              <h2>还没有今日文章</h2>
+              <div className="button-row centered">
+                <Button icon={<Sparkles size={16} />} onClick={recommendTodayArticle} disabled={recommending}>{recommending ? "正在选择..." : "帮我选今日文章"}</Button>
+                <Button variant="secondary" icon={<Plus size={16} />} onClick={() => navigate("/articles/new")}>手动导入</Button>
+              </div>
+            </div>
           )}
         </div>
         <Metric label="今日复习" value={`${data.todayReviewCount}`} hint={data.reviewCompleted ? "已完成" : "待完成"} />
@@ -217,8 +280,74 @@ function DashboardPage() {
 }
 
 function ArticleFormPage() {
-  const [form, setForm] = useState({ title: "", source: "", url: "", topic: "", difficulty: "B1", content: "", setAsToday: true });
+  const [form, setForm] = useState({
+    title: "",
+    source: "",
+    url: "",
+    topic: "economy",
+    difficulty: "B1",
+    summary: "",
+    content: "",
+    imageUrl: "",
+    imagePrompt: "",
+    generateImage: true,
+    setAsToday: true
+  });
   const [message, setMessage] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [candidateTopic, setCandidateTopic] = useState("economy");
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [candidates, setCandidates] = useState<CuratedCandidate[]>([]);
+
+  useEffect(() => {
+    loadCandidates(candidateTopic);
+  }, []);
+
+  async function loadCandidates(topic = candidateTopic) {
+    setCandidateLoading(true);
+    setMessage("");
+    try {
+      const items = await request<CuratedCandidate[]>(`/articles/curated-candidates?topic=${encodeURIComponent(topic)}`);
+      setCandidates(items);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "推荐来源加载失败，请稍后再试。");
+    } finally {
+      setCandidateLoading(false);
+    }
+  }
+
+  async function fetchFromUrl(url = form.url, topic = form.topic, source = form.source) {
+    if (!url.trim()) return;
+    setImporting(true);
+    setMessage("");
+    try {
+      const article = await request<Article>("/articles/fetch-url", {
+        method: "POST",
+        body: JSON.stringify({ url, topic, generateImage: form.generateImage })
+      });
+      setForm({
+        ...form,
+        title: article.title || form.title,
+        source: source || article.source || form.source,
+        url: article.url || url,
+        summary: article.summary || form.summary,
+        content: article.content,
+        topic: article.topic || topic || "news",
+        difficulty: article.difficulty || form.difficulty,
+        imageUrl: article.imageUrl || "",
+        imagePrompt: article.imagePrompt || ""
+      });
+      setMessage(article.imageUrl ? "已提取正文并生成配图，请检查内容后保存。" : "已从网页提取正文，请检查内容后保存。");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "网页提取失败，请手动粘贴正文。");
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function importCandidate(candidate: CuratedCandidate) {
+    await fetchFromUrl(candidate.url, candidate.topic, candidate.source);
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -230,11 +359,54 @@ function ArticleFormPage() {
 
   return (
     <section>
-      <PageHeader title="导入文章" subtitle="MVP 阶段优先使用你手动粘贴的、有权使用的正文。" />
+      <PageHeader title="导入文章" subtitle="优先从 China Daily、CNN 等高质量来源挑选，也可以粘贴任意公开文章链接。" />
+      <div className="panel curated-panel">
+        <div className="curated-toolbar">
+          <div>
+            <div className="section-title">
+              <Sparkles size={18} />
+              <span>推荐来源</span>
+            </div>
+            <p className="muted">偏经济、新闻、科学、运动，适合作为阅读材料。</p>
+          </div>
+          <div className="curated-controls">
+            <select value={candidateTopic} onChange={(event) => {
+              setCandidateTopic(event.target.value);
+              loadCandidates(event.target.value);
+            }}>
+              <option value="economy">经济</option>
+              <option value="news">新闻</option>
+              <option value="science">科学</option>
+              <option value="sports">运动</option>
+            </select>
+            <Button variant="secondary" icon={<RefreshCw size={16} />} type="button" onClick={() => loadCandidates()} disabled={candidateLoading}>
+              {candidateLoading ? "加载中..." : "刷新"}
+            </Button>
+          </div>
+        </div>
+        <div className="candidate-grid">
+          {candidates.map((candidate) => (
+            <button className="candidate-card" type="button" key={candidate.url} onClick={() => importCandidate(candidate)} disabled={importing}>
+              <span className="pill">{candidate.source}</span>
+              <strong>{candidate.title}</strong>
+              <small>{candidate.topic} {candidate.publishedAt ? `· ${candidate.publishedAt}` : ""}</small>
+            </button>
+          ))}
+        </div>
+        {!candidateLoading && !candidates.length && <p className="muted">暂时没有加载到候选文章，可以直接粘贴文章链接。</p>}
+      </div>
       <form className="panel form-grid" onSubmit={submit}>
         <Field label="标题" value={form.title} onChange={(title) => setForm({ ...form, title })} required />
-        <Field label="来源" value={form.source} onChange={(source) => setForm({ ...form, source })} />
-        <Field label="原文链接" value={form.url} onChange={(url) => setForm({ ...form, url })} />
+        <div className="two-cols">
+          <Field label="文章出处" value={form.source} onChange={(source) => setForm({ ...form, source })} placeholder="例如：BBC Learning English" />
+          <Field label="文章网页链接" value={form.url} onChange={(url) => setForm({ ...form, url })} placeholder="https://..." />
+        </div>
+        <div className="url-import-row">
+          <Button variant="secondary" icon={<Search size={16} />} type="button" onClick={() => fetchFromUrl()} disabled={importing || !form.url.trim()}>
+            {importing ? "正在提取..." : "从网页提取正文与配图"}
+          </Button>
+          <span className="muted">仅提取可公开访问的文章网页，保存前可以继续编辑正文。</span>
+        </div>
         <div className="two-cols">
           <Field label="主题" value={form.topic} onChange={(topic) => setForm({ ...form, topic })} />
           <label className="field">
@@ -245,8 +417,22 @@ function ArticleFormPage() {
           </label>
         </div>
         <label className="field">
+          <span>摘要</span>
+          <textarea rows={3} value={form.summary} onChange={(event) => setForm({ ...form, summary: event.target.value })} />
+        </label>
+        {form.imageUrl && (
+          <div className="image-preview">
+            <img src={form.imageUrl} alt="文章配图预览" />
+            <span className="muted">已生成文章配图，保存后会显示在阅读页。</span>
+          </div>
+        )}
+        <label className="field">
           <span>正文</span>
           <textarea required rows={14} value={form.content} onChange={(event) => setForm({ ...form, content: event.target.value })} />
+        </label>
+        <label className="check-line">
+          <input type="checkbox" checked={form.generateImage} onChange={(event) => setForm({ ...form, generateImage: event.target.checked })} />
+          导入时用 GPT Images 生成文章配图
         </label>
         <label className="check-line">
           <input type="checkbox" checked={form.setAsToday} onChange={(event) => setForm({ ...form, setAsToday: event.target.checked })} />
@@ -254,7 +440,7 @@ function ArticleFormPage() {
         </label>
         <div className="button-row">
           <Button icon={<ListPlus size={16} />} type="submit">保存文章</Button>
-          <Button variant="secondary" icon={<Sparkles size={16} />} type="button" disabled>AI 分析占位</Button>
+          <Button variant="secondary" icon={<Image size={16} />} type="button" disabled={!form.imagePrompt}>配图已准备</Button>
         </div>
         {message && <p className="success">{message}</p>}
       </form>
@@ -301,9 +487,11 @@ function ReadingPage() {
 
   return (
     <section>
-      <PageHeader title={article.title} subtitle={`${article.source || "未填写来源"} · ${article.topic || "未分类"} · ${article.difficulty || "未评级"} · ${article.estimatedReadingTime || 1} 分钟`} />
+      <PageHeader title={article.title} subtitle={`${article.topic || "未分类"} · ${article.difficulty || "未评级"} · ${article.estimatedReadingTime || 1} 分钟`} />
+      <ArticleSource article={article} />
       <div className="reading-layout">
         <article className="panel reader" onMouseUp={() => setSelectedText(window.getSelection()?.toString() || "")}>
+          {article.imageUrl && <img className="reader-image" src={article.imageUrl} alt={`${article.title} 配图`} />}
           {renderHighlightedArticle(article.content, highlights)}
         </article>
         <aside className="panel side-panel">
@@ -619,11 +807,11 @@ function Button({ children, icon, variant = "primary", ...props }: React.ButtonH
   );
 }
 
-function Field({ label, value, onChange, required }: { label: string; value: string; onChange: (value: string) => void; required?: boolean }) {
+function Field({ label, value, onChange, required, placeholder }: { label: string; value: string; onChange: (value: string) => void; required?: boolean; placeholder?: string }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <input required={required} value={value} onChange={(event) => onChange(event.target.value)} />
+      <input required={required} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
     </label>
   );
 }
